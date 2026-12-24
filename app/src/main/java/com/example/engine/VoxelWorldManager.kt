@@ -346,22 +346,22 @@ class VoxelWorldManager(
             }
         }
 
-        // 3. Rebuild Sparse Voxel DAG
-        rebuildWorldSvdag()
+        // New mission: always replace cached tile references.
+        svdagEngine.rebuildDag(terrain)
     }
 
     /**
      * Rebuilds the SVDAG compression hierarchy for the tactical world.
      */
     fun rebuildWorldSvdag() {
-        svdagEngine.rebuildDag(terrain)
+        svdagEngine.rebuildDagIfChanged(terrain)
     }
 
     /**
      * Updates world LOD relative to camera / player focus.
      */
     fun updateWorldLOD(focusX: Float, focusY: Float) {
-        terrain.updateLODLevels(focusX, focusY)
+        // The DAG pass overwrites every tile's LOD; no duplicate terrain pass.
         svdagEngine.updateTerrainLOD(terrain, focusX, focusY)
     }
 

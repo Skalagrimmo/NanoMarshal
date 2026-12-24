@@ -48,6 +48,30 @@ class SvdagEngine(val gridWidth: Int = 24, val gridHeight: Int = 24) {
 
     private var rootNode: DagNode? = null
     private val dagPool = HashMap<String, DagNode>()
+    // Track exactly the fields used by LeafNode.hashKey, plus tile identity.
+    // A scan is linear and allocation-free; direct terrain edits are detected too.
+    private val cachedTileRefs = arrayOfNulls<VoxelTile>(gridWidth * gridHeight)
+    private val cachedKeys = IntArray(gridWidth * gridHeight * 4)
+
+    fun rebuildDagIfChanged(terrain: VoxelTerrain): Boolean {
+        for (x in 0 until gridWidth) {
+            for (y in 0 until gridHeight) {
+                val tile = terrain.tiles[x][y]
+                val i = x * gridHeight + y
+                val k = i * 4
+                if (cachedTileRefs[i] !== tile ||
+                    cachedKeys[k] != tile.type.ordinal ||
+                    cachedKeys[k + 1] != tile.elevationZ ||
+                    cachedKeys[k + 2] != tile.coverHeight.ordinal ||
+                    cachedKeys[k + 3] != (if (tile.isDisintegrated) 1 else 0)
+                ) {
+                    rebuildDag(terrain)
+                    return true
+                }
+            }
+        }
+        return false
+    }
 
     var totalUncompressedNodes: Int = 0
         private set
@@ -73,7 +97,15 @@ class SvdagEngine(val gridWidth: Int = 24, val gridHeight: Int = 24) {
 
         val leaves = Array(gridWidth) { x ->
             Array(gridHeight) { y ->
-                val leaf = DagNode.LeafNode(terrain.tiles[x][y])
+                val tile = terrain.tiles[x][y]
+                val i = x * gridHeight + y
+                val k = i * 4
+                cachedTileRefs[i] = tile
+                cachedKeys[k] = tile.type.ordinal
+                cachedKeys[k + 1] = tile.elevationZ
+                cachedKeys[k + 2] = tile.coverHeight.ordinal
+                cachedKeys[k + 3] = if (tile.isDisintegrated) 1 else 0
+                val leaf = DagNode.LeafNode(tile)
                 getOrCreateCanonicalNode(leaf) as DagNode.LeafNode
             }
         }

@@ -1,6 +1,9 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,7 +26,7 @@ import com.example.ui.components.TacticalHUD
 import com.example.ui.components.VoxelCanvas
 import com.example.ui.theme.*
 import com.example.ui.viewmodel.GameViewModel
-import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
 
 @Composable
 fun GameScreen(
@@ -39,15 +42,46 @@ fun GameScreen(
 
     var isPaused by remember { mutableStateOf(false) }
 
-    // 60 FPS Game Engine Loop using coroutine
-    LaunchedEffect(isPaused, gameState.isGameOver) {
-        var lastTime = System.currentTimeMillis()
-        while (!isPaused && !gameState.isGameOver) {
-            val now = System.currentTimeMillis()
-            val dt = now - lastTime
-            lastTime = now
-            engine.update(dt.coerceIn(1, 50))
-            delay(16)
+    var perfLine by remember { mutableStateOf("UPS -- | CPU -- ms") }
+    val isGameOver = gameState.isGameOver
+    fun togglePause() {
+        if (!isPaused) {
+            engine.handlePlayerMoveInput(0f, 0f)
+            engine.handlePlayerAimInput(engine.gameState.value.player.rawInputAngle, false)
+        }
+        isPaused = !isPaused
+    }
+    BackHandler(enabled = !isGameOver && !isPaused) { togglePause() }
+
+    // Synchronize with the display instead of sleeping an extra 16 ms after update.
+    // The update time is measured separately from rendering and frame cadence.
+    LaunchedEffect(isPaused, isGameOver) {
+        if (isPaused || isGameOver) return@LaunchedEffect
+        var lastFrame = withFrameNanos { it }
+        var sampleStart = lastFrame
+        var updates = 0
+        var totalCpuNs = 0L
+        var peakCpuNs = 0L
+        while (true) {
+            val frame = withFrameNanos { it }
+            val elapsedMs = ((frame - lastFrame) / 1_000_000L).coerceIn(1L, 50L)
+            lastFrame = frame
+            val start = System.nanoTime()
+            engine.update(elapsedMs)
+            val cpu = System.nanoTime() - start
+            updates++
+            totalCpuNs += cpu
+            peakCpuNs = maxOf(peakCpuNs, cpu)
+            val windowNs = frame - sampleStart
+            if (windowNs >= 1_000_000_000L) {
+                val ups = (updates * 1_000_000_000.0 / windowNs).roundToInt()
+                val mean = totalCpuNs / (updates * 1_000_000.0)
+                perfLine = "UPS $ups | CPU ${"%.1f".format(java.util.Locale.US, mean)} /${peakCpuNs / 1_000_000}ms"
+                updates = 0
+                totalCpuNs = 0
+                peakCpuNs = 0
+                sampleStart = frame
+            }
         }
     }
 
@@ -69,7 +103,7 @@ fun GameScreen(
             gameState = gameState,
             onMove = { dx, dy -> engine.handlePlayerMoveInput(dx, dy) },
             onAim = { angle, isFiring -> engine.handlePlayerAimInput(angle, isFiring) },
-            onAimRelease = { engine.handlePlayerAimInput(gameState.player.facingAngle, false) },
+            onAimRelease = { engine.handlePlayerAimInput(engine.gameState.value.player.rawInputAngle, false) },
             onToggleStance = { engine.toggleStance() },
             onSwapWeapon = { engine.swapWeapon() },
             onReload = { engine.reloadWeapon() },
@@ -79,12 +113,13 @@ fun GameScreen(
                 val targetY = p.y + kotlin.math.sin(p.aimAngle) * 180f
                 engine.throwGadget(targetX, targetY)
             },
-            onPauseToggle = { isPaused = !isPaused },
+            onPauseToggle = { togglePause() },
             onToggleTacticalOverlay = { engine.toggleTacticalOverlay() },
             onToggleAutoAim = { engine.toggleAutoAimMode() },
             onToggleFogOfWar = { engine.toggleFogOfWar() },
             onTriggerSonarScan = { engine.triggerReconSonarScan() },
-            onTriggerHazardInteraction = { engine.triggerHazardInteraction() }
+            onTriggerHazardInteraction = { engine.triggerHazardInteraction() },
+            perfLine = perfLine
         )
 
         // 3. Pause Dialog Overlay
@@ -147,7 +182,7 @@ fun GameScreen(
                     border = androidx.compose.foundation.BorderStroke(2.dp, NaniteGreen)
                 ) {
                     Column(
-                        modifier = Modifier.padding(24.dp),
+                        modifier = Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Icon(imageVector = Icons.Default.MilitaryTech, contentDescription = "Victory", tint = NaniteGreen, modifier = Modifier.size(56.dp))
@@ -205,7 +240,7 @@ fun GameScreen(
                     border = androidx.compose.foundation.BorderStroke(2.dp, LaserRed)
                 ) {
                     Column(
-                        modifier = Modifier.padding(24.dp),
+                        modifier = Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Icon(imageVector = Icons.Default.Dangerous, contentDescription = "Defeat", tint = LaserRed, modifier = Modifier.size(56.dp))

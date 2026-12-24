@@ -2,7 +2,7 @@
 
 Offline top-down science-fiction action RPG / cover shooter for Android. The existing prototype contains procedural voxel terrain, destructible terrain, squad/AI state and behavior trees, environmental hazards, fog of war, equipment and missions, local inventory/mission progress, and a Compose Canvas renderer with voxel/VBO bridge code.
 
-This recovery milestone establishes a reproducible Android build without changing game mechanics, visuals or the database schema.
+The first recovery milestone established a reproducible Android build. The mobile performance and HUD pass keeps the existing world art, missions and database schema.
 
 ## Build
 
@@ -28,6 +28,12 @@ An existing AI Studio `debug.keystore` at the repository root is respected; othe
 2. Enter the first mission; check movement, aim, HUD, pause/resume, terrain destruction, fog of war and cover.
 3. Check inventory/progress after returning to the menu and relaunching.
 4. Record the device, Android version, renderer behavior, visual glitches, frame timings and sustained performance during ordinary gameplay.
-5. The current mission loop is a coroutine-driven Compose loop with a 16 ms delay. Do not assume a measured 60 FPS from that delay alone. Measure before changing the engine.
+5. Record the on-screen UPS and CPU mean/peak timings during present gameplay, including a fight, preferably with the grid off/on. UPS tracks simulation updates, not measured GPU FPS. The display frame clock now drives the update loop without an additional 16 ms sleep.
+6. Test both screen orientations, holding both sticks, stationary aim-and-fire, release/cancel, and Android Back to pause. The HUD places secondary tactical toggles and diagnostics in TACTICS; ammo tap swaps weapons.
 
-Baseline first; performance changes are a separate milestone.
+## Mobile performance pass
+
+- Skip SVDAG rebuilds while tile identity and all four structural key fields are unchanged, including after direct terrain edits; remove redundant LOD pass.
+- The optional tactical grid starts disabled. Its display-only Voronoi solver runs at most every 100 ms of simulation time when enabled and uses at most six distinct explosion tile sites in addition to units. Fog and all game physics remain active.
+- Keep the existing firing cooldown while an aim stick is held; refresh touch callbacks, normalize to actual available stick bounds, release on cancellation.
+- Narrow and landscape HUD regression tests plus structural DAG cache regression tests. No measured physical-device performance claim until user testing.
