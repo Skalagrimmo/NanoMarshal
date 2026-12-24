@@ -37,3 +37,12 @@ An existing AI Studio `debug.keystore` at the repository root is respected; othe
 - The optional tactical grid starts disabled. Its display-only Voronoi solver runs at most every 100 ms of simulation time when enabled and uses at most six distinct explosion tile sites in addition to units. Fog and all game physics remain active.
 - Keep the existing firing cooldown while an aim stick is held; refresh touch callbacks, normalize to actual available stick bounds, release on cancellation.
 - Narrow and landscape HUD regression tests plus structural DAG cache regression tests. No measured physical-device performance claim until user testing.
+
+## Retry and memory stabilization
+
+- Clear projectile queues, transient lights, fog/exploration and pings, behavior tree timers, hazards, tactical overlay, cooldowns, and audio state on retry. The 2D ProjectileManager already handles gameplay; remove creation of unused WeaponSystem 3D projectiles from that route.
+- Stop the mission loop and release the render tree on defeat/retry. Pause/background cancels the adaptive audio worker, and leaving the mission releases engine resources. Preserve existing audio samples/generation; bound concurrent playback and always release tracks.
+- Retain existing visual effects, but cap cosmetic particles at 384 and transient lights at 64 when bursts exceed those limits. World text uses independent layout constraints to avoid out-of-screen coordinates breaking text measurement.
+- TACTICS and defeat screens show Java heap used/max, native heap allocated, particle/light/bullet counts. `NanoMarshalPerf` logs periodic telemetry and before/after retry; these heap estimates are not total process RSS/PSS.
+
+Device check: die and use Retry at least three times, including during intensive combat. If it still exits, capture `adb logcat -d -s AndroidRuntime NanoMarshalPerf` or a crash buffer (`adb logcat -b crash -d`). No physical-device crash cause or memory reduction is claimed without logs and device retest.

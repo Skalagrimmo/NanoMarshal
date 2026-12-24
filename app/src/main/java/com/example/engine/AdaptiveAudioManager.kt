@@ -10,6 +10,10 @@ import com.example.data.model.PlayerState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -43,50 +47,52 @@ data class AudioIntensityState(
  */
 class AdaptiveAudioManager {
 
-    private val scope = CoroutineScope(Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    // The worker owns the AudioTrack. A replacement worker waits for teardown.
+    private val playbackLock = Mutex()
 
     private val _audioState = MutableStateFlow(AudioIntensityState())
     val audioState: StateFlow<AudioIntensityState> = _audioState.asStateFlow()
 
     private var audioLoopJob: Job? = null
-    private var isEngineRunning = false
     private var previousCategory: AudioIntensityCategory = AudioIntensityCategory.CALM_PATROL
 
     /**
      * Starts the adaptive procedural audio synthesis loop.
      */
     fun startEngine() {
-        if (isEngineRunning) return
-        isEngineRunning = true
-
+        if (audioLoopJob?.isActive == true) return
         audioLoopJob = scope.launch {
-            var stepCounter = 0
-            while (isEngineRunning) {
-                val state = _audioState.value
-                if (!state.isMuted) {
-                    val delayMs = (60000 / state.tempoBpm / 2).coerceIn(100, 500)
-                    playProceduralAudioStep(state, stepCounter)
-                    stepCounter = (stepCounter + 1) % 16
-                    delay(delayMs.toLong())
-                } else {
-                    delay(250)
+            playbackLock.withLock {
+                try {
+                    var stepCounter = 0
+                    while (isActive) {
+                        val state = _audioState.value
+                        if (!state.isMuted) {
+                            val delayMs = (60000 / state.tempoBpm / 2).coerceIn(100, 500)
+                            playProceduralAudioStep(state, stepCounter)
+                            stepCounter = (stepCounter + 1) % 16
+                            delay(delayMs.toLong())
+                        } else {
+                            delay(250)
+                        }
+                    }
+                } finally {
+                    releaseStreamingTrack()
                 }
             }
         }
     }
 
-    /**
-     * Stops the audio engine.
-     */
+    /** Stop asynchronously; track release occurs only on its owning worker. */
     fun stopEngine() {
-        isEngineRunning = false
         audioLoopJob?.cancel()
         audioLoopJob = null
-        try {
-            streamingAudioTrack?.stop()
-            streamingAudioTrack?.release()
-        } catch (_: Exception) {}
-        streamingAudioTrack = null
+    }
+
+    fun resetForMission() {
+        previousCategory = AudioIntensityCategory.CALM_PATROL
+        _audioState.value = AudioIntensityState(isMuted = _audioState.value.isMuted)
     }
 
     /**
@@ -292,14 +298,21 @@ class AdaptiveAudioManager {
 
     private var streamingAudioTrack: AudioTrack? = null
 
+    private fun releaseStreamingTrack() {
+        val track = streamingAudioTrack
+        streamingAudioTrack = null
+        if (track != null) {
+            try { track.stop() } catch (_: Exception) {}
+            try { track.release() } catch (_: Exception) {}
+        }
+    }
+
     private fun getOrCreateAudioTrack(sampleRate: Int): AudioTrack? {
         val existing = streamingAudioTrack
         if (existing != null && existing.state == AudioTrack.STATE_INITIALIZED) {
             return existing
         }
-        try {
-            existing?.release()
-        } catch (_: Exception) {}
+        releaseStreamingTrack()
 
         return try {
             val minBuf = AudioTrack.getMinBufferSize(
@@ -326,10 +339,16 @@ class AdaptiveAudioManager {
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
 
-            track.play()
             streamingAudioTrack = track
-            track
+            if (track.state != AudioTrack.STATE_INITIALIZED) {
+                releaseStreamingTrack()
+                null
+            } else {
+                track.play()
+                track
+            }
         } catch (e: Exception) {
+            releaseStreamingTrack()
             null
         }
     }

@@ -67,6 +67,11 @@ class EnemyAI(
     val fsmController = EnemyFSMController(worldManager, terrain)
     private val behaviorTrees = mutableMapOf<EnemyType, BTNode>()
 
+    fun resetForMission() {
+        // Behavior nodes may contain timers/cooldowns from the previous run.
+        behaviorTrees.clear()
+    }
+
     /**
      * Checks if there is an unobstructed 3D line-of-sight between two world coordinates
      * using [VoxelWorldManager] raycasting and voxel tile opacity checks.

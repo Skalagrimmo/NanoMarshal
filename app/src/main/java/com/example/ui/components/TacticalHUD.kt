@@ -39,7 +39,8 @@ fun TacticalHUD(
     onTriggerSonarScan: () -> Unit = {},
     onTriggerHazardInteraction: () -> Unit = {},
     modifier: Modifier = Modifier,
-    perfLine: String = ""
+    perfLine: String = "",
+    memoryLine: String = ""
 ) {
     val player = gameState.player
     var showDetails by remember { mutableStateOf(false) }
@@ -121,6 +122,7 @@ fun TacticalHUD(
                             Text("LOD: ${gameState.lod0Count}/${gameState.lod1Count}/${gameState.lod2Count}")
                             Text("Overlay sites: ${gameState.voronoiDiagram?.sites?.size ?: 0}")
                             if (perfLine.isNotEmpty()) Text(perfLine)
+                            if (memoryLine.isNotEmpty()) Text(memoryLine, fontSize = 11.sp)
                         }
                     }
                 }

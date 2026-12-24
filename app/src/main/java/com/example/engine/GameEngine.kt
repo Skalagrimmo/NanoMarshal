@@ -100,16 +100,30 @@ class GameEngine(
     private var lastShotTimeMs: Long = 0
     private var lastGadgetTimeMs: Long = 0
     private var nextVoronoiUpdateMs: Long = 0L
+    private val transientDynamicLights = mutableListOf<DynamicLight>()
 
     init {
         initMission()
-        audioManager.startEngine()
     }
 
+    // Retry reuses the world and engine instead of retaining state from the previous run.
     fun initMission() {
+        lastShotTimeMs = 0L
+        lastGadgetTimeMs = 0L
         nextVoronoiUpdateMs = 0L
-        worldManager.initializeWorld(mission.id, worldSeed = mission.id.hashCode().toLong())
         projectileManager.clear()
+        weaponSystem.clearProjectiles()
+        transientDynamicLights.clear()
+        fogOfWar.resetForMission()
+        enemyAI.resetForMission()
+        hazardSystem.clear()
+        voronoiDiagram.sites.clear()
+        voronoiDiagram.edges.clear()
+        voronoiDiagram.cells.clear()
+        openGlVboRenderer.beginFrame()
+        audioManager.resetForMission()
+        SoundFX.stopAll()
+        worldManager.initializeWorld(mission.id, worldSeed = mission.id.hashCode().toLong())
 
         val p = PlayerState(
             x = terrain.spawnPointX,
@@ -209,7 +223,41 @@ class GameEngine(
         spatialGrid.rebuild(enemyList)
     }
 
-    // 60 FPS Engine Tick Loop
+    /** Drop the defeated run's snapshots before allocating rebuilt world data. */
+    fun prepareRetry() {
+        val previous = _gameState.value
+        audioManager.stopEngine()
+        SoundFX.stopAll()
+        projectileManager.clear()
+        weaponSystem.clearProjectiles()
+        transientDynamicLights.clear()
+        hazardSystem.clear()
+        voronoiDiagram.sites.clear()
+        voronoiDiagram.edges.clear()
+        voronoiDiagram.cells.clear()
+        _gameState.value = GameState(
+            currentMission = mission,
+            player = previous.player.copy(vx = 0f, vy = 0f, isFiring = false),
+            isGameOver = true
+        )
+    }
+
+    fun close() {
+        audioManager.stopEngine()
+        SoundFX.stopAll()
+        projectileManager.clear()
+        weaponSystem.clearProjectiles()
+        transientDynamicLights.clear()
+        hazardSystem.clear()
+        voronoiDiagram.sites.clear()
+        voronoiDiagram.edges.clear()
+        voronoiDiagram.cells.clear()
+        openGlVboRenderer.beginFrame()
+    }
+
+    val transientLightCount: Int get() = transientDynamicLights.size
+
+    // Display-clock driven engine tick.
     fun update(dtMs: Long) {
         val before = _gameState.value
         if (before.isGameOver || before.isPaused) return
@@ -281,6 +329,8 @@ class GameEngine(
         // 4. Update Adaptive Enemy AI
         updateEnemyAI(enemies, player, bullets, particles, now, deltaSec)
 
+        // Keep burst effects bounded on low-memory phones; these lists are cosmetic.
+        trimOldestVisuals(particles, MAX_VISUAL_PARTICLES)
         // 5. Update Particles
         updateParticles(particles, deltaSec)
 
@@ -390,6 +440,7 @@ class GameEngine(
     }
 
     fun handlePlayerMoveInput(dx: Float, dy: Float) {
+        if (_gameState.value.isGameOver) return
         val curr = _gameState.value.player
         if (curr.isVaulting) return // Autonomous movement during vaulting
 
@@ -593,6 +644,7 @@ class GameEngine(
     }
 
     fun handlePlayerAimInput(angle: Float, isFiring: Boolean) {
+        if (_gameState.value.isGameOver) return
         val curr = _gameState.value.player
         val processedPlayer = processAutoAimForAngle(curr, angle)
         _gameState.value = _gameState.value.copy(
@@ -615,7 +667,7 @@ class GameEngine(
         val p = state.player
         val weapon = p.activeWeapon
 
-        if (p.isReloading || p.currentAmmo <= 0 || now - lastShotTimeMs < weapon.fireRateMs) return
+        if (state.isGameOver || !p.isAlive || p.isReloading || p.currentAmmo <= 0 || now - lastShotTimeMs < weapon.fireRateMs) return
 
         lastShotTimeMs = now
         val newAmmo = p.currentAmmo - 1
@@ -675,20 +727,9 @@ class GameEngine(
             pierceCover = weapon.pierceCover
         )
 
-        // Also trigger 3D projectile in WeaponSystem
-        val targetX = p.x + cos(recoil.deflectedAngleRad) * 800f
-        val targetY = p.y + sin(recoil.deflectedAngleRad) * 800f
-        weaponSystem.fireWeapon(
-            weapon = weapon,
-            originX = p.x,
-            originY = p.y,
-            originZ = 1.5f,
-            targetX = targetX,
-            targetY = targetY,
-            targetZ = 1.5f,
-            isPlayerOwned = true,
-            stance = p.stance
-        )
+        // ProjectileManager owns live bullets. The previously created secondary WeaponSystem
+        // projectiles were never simulated or rendered, so they accumulated indefinitely.
+        // Recoil and the existing voxel destruction / bullet path above stay unchanged.
 
         // Stealth Noise emission
         val noiseRadius = if (weapon.isSilenced) 60f else 380f
@@ -1574,8 +1615,6 @@ class GameEngine(
         }
     }
 
-    private val transientDynamicLights = mutableListOf<DynamicLight>()
-
     fun spawnMuzzleFlashLight(x: Float, y: Float, color: Color = Color(0xFF00F0FF)) {
         transientDynamicLights.add(
             DynamicLight(
@@ -1725,6 +1764,7 @@ class GameEngine(
             }
         }
 
+        trimOldestVisuals(transientDynamicLights, MAX_TRANSIENT_LIGHTS)
         val iterator = transientDynamicLights.iterator()
         while (iterator.hasNext()) {
             val light = iterator.next()
@@ -1741,4 +1781,14 @@ class GameEngine(
 
         return activeLights
     }
+}
+
+/** Bounds cosmetic queues without touching bullets, hazards, AI, or damage. */
+internal const val MAX_VISUAL_PARTICLES = 384
+internal const val MAX_TRANSIENT_LIGHTS = 64
+
+internal fun <T> trimOldestVisuals(items: MutableList<T>, limit: Int) {
+    require(limit >= 0)
+    val excess = items.size - limit
+    if (excess > 0) items.subList(0, excess).clear()
 }

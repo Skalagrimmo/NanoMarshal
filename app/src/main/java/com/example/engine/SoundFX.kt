@@ -5,18 +5,34 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.launch
 import kotlin.math.sin
 
 object SoundFX {
-    private val scope = CoroutineScope(Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val requestSlots = Semaphore(6)
+    private val voiceSlots = Semaphore(4)
+
+    // Drop excess overlapping SFX instead of queuing them or leaking native tracks.
+    fun stopAll() {
+        scope.coroutineContext.cancelChildren()
+    }
 
     enum class SoundType {
         LASER_SHOT, PLASMA_BLAST, EXPLOSION, STEALTH_TAKEDOWN, RELOAD, HIT_SHIELD, ALERT_SIREN, MISSION_WIN, HIT_WALL, RICOCHET
     }
 
     fun play(sound: SoundType) {
-        scope.launch {
+        if (!requestSlots.tryAcquire()) return
+        val job = scope.launch {
             try {
                 when (sound) {
                     SoundType.LASER_SHOT -> generatePew(800f, 200f, 80)
@@ -30,13 +46,16 @@ object SoundFX {
                     SoundType.HIT_WALL -> generatePew(500f, 150f, 40)
                     SoundType.RICOCHET -> generatePew(1400f, 2200f, 60)
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 // Ignore audio hardware exception fallback
             }
         }
+        job.invokeOnCompletion { requestSlots.release() }
     }
 
-    private fun generatePew(startFreq: Float, endFreq: Float, durationMs: Int) {
+    private suspend fun generatePew(startFreq: Float, endFreq: Float, durationMs: Int) {
         val sampleRate = 22050
         val numSamples = (sampleRate * (durationMs / 1000.0)).toInt()
         val buffer = ShortArray(numSamples)
@@ -51,7 +70,7 @@ object SoundFX {
         playRawPCM(buffer, sampleRate)
     }
 
-    private fun generateNoise(durationMs: Int) {
+    private suspend fun generateNoise(durationMs: Int) {
         val sampleRate = 22050
         val numSamples = (sampleRate * (durationMs / 1000.0)).toInt()
         val buffer = ShortArray(numSamples)
@@ -65,7 +84,7 @@ object SoundFX {
         playRawPCM(buffer, sampleRate)
     }
 
-    private fun generateClickSeries(durationMs: Int) {
+    private suspend fun generateClickSeries(durationMs: Int) {
         val sampleRate = 22050
         val numSamples = (sampleRate * (durationMs / 1000.0)).toInt()
         val buffer = ShortArray(numSamples)
@@ -77,7 +96,7 @@ object SoundFX {
         playRawPCM(buffer, sampleRate)
     }
 
-    private fun generateSiren(freq1: Float, freq2: Float, durationMs: Int) {
+    private suspend fun generateSiren(freq1: Float, freq2: Float, durationMs: Int) {
         val sampleRate = 22050
         val numSamples = (sampleRate * (durationMs / 1000.0)).toInt()
         val buffer = ShortArray(numSamples)
@@ -91,17 +110,24 @@ object SoundFX {
         playRawPCM(buffer, sampleRate)
     }
 
-    private fun generateFanfare() {
+    private suspend fun generateFanfare() {
         val sampleRate = 22050
         val notes = floatArrayOf(440f, 554f, 659f, 880f)
         val noteDur = 120
-        for (f in notes) {
-            generatePew(f, f * 1.05f, noteDur)
-            try { Thread.sleep(60) } catch (e: Exception) {}
+        // Preserve the original overlap and 60 ms spacing, but let cancellation
+        // propagate to every voice (including victory audio on leaving a mission).
+        coroutineScope {
+            for (f in notes) {
+                launch { generatePew(f, f * 1.05f, noteDur) }
+                delay(60)
+            }
         }
     }
 
-    private fun playRawPCM(buffer: ShortArray, sampleRate: Int) {
+    private suspend fun playRawPCM(buffer: ShortArray, sampleRate: Int) {
+        coroutineContext.ensureActive()
+        if (!voiceSlots.tryAcquire()) return
+        var ownedTrack: AudioTrack? = null
         try {
             val track = AudioTrack.Builder()
                 .setAudioAttributes(
@@ -121,21 +147,24 @@ object SoundFX {
                 .setTransferMode(AudioTrack.MODE_STATIC)
                 .build()
 
-            track.write(buffer, 0, buffer.size)
-            track.notificationMarkerPosition = buffer.size
-            track.setPlaybackPositionUpdateListener(object : AudioTrack.OnPlaybackPositionUpdateListener {
-                override fun onMarkerReached(t: AudioTrack?) {
-                    try {
-                        t?.stop()
-                        t?.release()
-                    } catch (_: Exception) {}
-                }
-
-                override fun onPeriodicNotification(t: AudioTrack?) {}
-            })
+            ownedTrack = track
+            if (track.state != AudioTrack.STATE_INITIALIZED) return
+            if (track.write(buffer, 0, buffer.size) <= 0) return
+            coroutineContext.ensureActive()
             track.play()
+            // Do not rely on a marker callback/Looper. Every track is released
+            // on normal completion, an exception, or mission cancellation.
+            delay(buffer.size * 1000L / sampleRate + 80L)
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
-            // Ignore audio hardware exception fallback
+            // Audio hardware fallback.
+        } finally {
+            ownedTrack?.let { track ->
+                try { track.stop() } catch (_: Exception) {}
+                try { track.release() } catch (_: Exception) {}
+            }
+            voiceSlots.release()
         }
     }
 }
