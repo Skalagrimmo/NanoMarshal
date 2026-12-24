@@ -187,6 +187,7 @@ class EnvironmentalHazardSystem {
         electricArcs.clear()
         cryoFields.clear()
         shockwaves.clear()
+        hazardSequence = 0L
     }
 
     /**

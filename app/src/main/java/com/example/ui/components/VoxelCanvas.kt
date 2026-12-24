@@ -460,7 +460,7 @@ fun VoxelCanvas(
             for (p in gameState.particles) {
                 when (p.type) {
                     ParticleType.HIT_NUMBER -> {
-                        drawText(
+                        drawSafeText(
                             textMeasurer = textMeasurer,
                             text = p.text,
                             style = TextStyle(color = p.color.copy(alpha = p.life), fontSize = 14.sp, fontWeight = FontWeight.Bold),
@@ -762,7 +762,7 @@ fun VoxelCanvas(
                     drawCircle(color = PlasmaPink.copy(alpha = 0.35f), radius = reticleRadius, center = Offset(tx, ty), style = Stroke(width = 1.5f))
                     drawCircle(color = PlasmaPink, radius = 4f, center = Offset(tx, ty))
 
-                    drawText(
+                    drawSafeText(
                         textMeasurer = textMeasurer,
                         text = "AUTOAIM [${player.autoAimMode.name}]",
                         style = TextStyle(color = PlasmaPink, fontSize = 11.sp, fontWeight = FontWeight.Bold),
@@ -1329,7 +1329,7 @@ private fun DrawScope.drawTerrainGrid(
                             cornerRadius = CornerRadius(4f),
                             style = Stroke(width = 1f)
                         )
-                        drawText(
+                        drawSafeText(
                             textMeasurer = textMeasurer,
                             text = coverLabel,
                             style = TextStyle(color = badgeColor, fontSize = 9.sp, fontWeight = FontWeight.Bold),
@@ -1544,7 +1544,7 @@ private fun DrawScope.drawTacticalCombatOverlay(
             cornerRadius = CornerRadius(4f),
             style = Stroke(width = 1f)
         )
-        drawText(
+        drawSafeText(
             textMeasurer = textMeasurer,
             text = statusTag,
             style = TextStyle(color = vectorColor, fontSize = 9.sp, fontWeight = FontWeight.Bold),
@@ -1809,7 +1809,8 @@ private fun DrawScope.drawOffscreenObjectiveWaypoints(
         val targetScreenX = tx - cameraX
         val targetScreenY = ty - cameraY
 
-        val margin = 50f
+        if (canvasWidth <= 1f || canvasHeight <= 1f) return
+        val margin = minOf(50f, canvasWidth / 2f, canvasHeight / 2f)
         val isOffscreen = targetScreenX < margin || targetScreenX > (canvasWidth - margin) ||
                 targetScreenY < margin || targetScreenY > (canvasHeight - margin)
 
@@ -1853,7 +1854,7 @@ private fun DrawScope.drawOffscreenObjectiveWaypoints(
                 textMeasurer = textMeasurer,
                 text = label,
                 style = TextStyle(color = indicatorColor, fontSize = 10.sp, fontWeight = FontWeight.Bold),
-                topLeft = Offset((clampedX - 40f).coerceIn(10f, canvasWidth - 140f), (clampedY + 12f).coerceIn(10f, canvasHeight - 20f))
+                topLeft = Offset((clampedX - 40f).coerceIn(0f, (canvasWidth - 140f).coerceAtLeast(0f)), (clampedY + 12f).coerceIn(0f, (canvasHeight - 20f).coerceAtLeast(0f)))
             )
         }
     }
@@ -1865,6 +1866,9 @@ private fun DrawScope.drawSafeText(
     style: TextStyle,
     topLeft: Offset
 ) {
+    if (!topLeft.x.isFinite() || !topLeft.y.isFinite()) return
+    // Measure independently of the screen-space remainder: world coordinates may
+    // legitimately lie outside the Canvas before the camera translation.
     try {
         val layoutResult = textMeasurer.measure(
             text = androidx.compose.ui.text.AnnotatedString(text),
@@ -1874,5 +1878,7 @@ private fun DrawScope.drawSafeText(
             textLayoutResult = layoutResult,
             topLeft = topLeft
         )
-    } catch (_: Throwable) {}
+    } catch (_: IllegalArgumentException) {
+        // Invalid text/layout values must not terminate the render pass.
+    }
 }

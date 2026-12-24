@@ -1,7 +1,8 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.*
@@ -16,10 +17,6 @@ import androidx.compose.ui.unit.dp
 import com.example.ui.theme.NanoCyan
 import com.example.ui.theme.NanoPurple
 import com.example.ui.theme.VoidDark
-import kotlin.math.atan2
-import kotlin.math.cos
-import kotlin.math.min
-import kotlin.math.sin
 import kotlin.math.sqrt
 
 @Composable
@@ -32,40 +29,39 @@ fun Joystick(
     onRelease: () -> Unit = {}
 ) {
     var knobOffset by remember { mutableStateOf(Offset.Zero) }
+    val currentMove by rememberUpdatedState(onMove)
+    val currentRelease by rememberUpdatedState(onRelease)
 
     Box(
         modifier = modifier
             .size(size)
             .testTag(testTagStr)
             .pointerInput(Unit) {
-                detectDragGestures(
-                    onDragStart = { },
-                    onDragEnd = {
-                        knobOffset = Offset.Zero
-                        onRelease()
-                    },
-                    onDragCancel = {
-                        knobOffset = Offset.Zero
-                        onRelease()
-                    },
-                    onDrag = { change, dragAmount ->
-                        change.consume()
-                        val maxRadius = size.toPx() / 2f
-                        val newOffset = knobOffset + dragAmount
-                        val dist = sqrt(newOffset.x * newOffset.x + newOffset.y * newOffset.y)
-
-                        knobOffset = if (dist > maxRadius) {
-                            val angle = atan2(newOffset.y, newOffset.x)
-                            Offset(cos(angle) * maxRadius, sin(angle) * maxRadius)
-                        } else {
-                            newOffset
-                        }
-
-                        val normalizedX = knobOffset.x / maxRadius
-                        val normalizedY = knobOffset.y / maxRadius
-                        onMove(normalizedX, normalizedY)
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val center = Offset(this.size.width / 2f, this.size.height / 2f)
+                    val maxRadius = (minOf(this.size.width, this.size.height) * 0.325f).coerceAtLeast(1f)
+                    fun updateKnob(position: Offset) {
+                        val offset = position - center
+                        val distance = sqrt(offset.x * offset.x + offset.y * offset.y)
+                        knobOffset = if (distance > maxRadius) offset * (maxRadius / distance) else offset
+                        currentMove(knobOffset.x / maxRadius, knobOffset.y / maxRadius)
                     }
-                )
+                    try {
+                        down.consume()
+                        updateKnob(down.position)
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) break
+                            updateKnob(change.position)
+                            change.consume()
+                        }
+                    } finally {
+                        knobOffset = Offset.Zero
+                        currentRelease()
+                    }
+                }
             }
     ) {
         Canvas(modifier = Modifier.matchParentSize()) {

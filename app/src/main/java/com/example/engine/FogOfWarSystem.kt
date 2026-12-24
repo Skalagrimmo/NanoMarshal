@@ -97,6 +97,20 @@ class FogOfWarSystem(
     private var pingCounter = 0L
 
     init {
+        resetForMission()
+    }
+
+    fun resetForMission() {
+        for (x in 0 until width) {
+            explored[x].fill(false)
+            currentVisible[x].fill(false)
+            visualAlpha[x].fill(0f)
+        }
+        exploredTileCount = 0
+        stealthEvaluation = TacticalStealthEvaluation()
+        activeRadarPings.clear()
+        pingCounter = 0L
+        mistParticles.clear()
         // Initialize ambient drifting alien mist particles across the map
         for (i in 0 until 45) {
             mistParticles.add(

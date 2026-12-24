@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -46,11 +48,11 @@ fun MainMenuScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(24.dp),
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             // Top Bar Currency Stats
             Row(
@@ -65,13 +67,13 @@ fun MainMenuScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(imageVector = Icons.Default.MonetizationOn, contentDescription = "Credits", tint = HazardYellow)
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(text = "${profile.credits} CREDITS", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text(text = "${profile.credits} CR", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(imageVector = Icons.Default.Hexagon, contentDescription = "Cores", tint = NanoCyan)
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(text = "${profile.naniteCores} NANITE CORES", color = NanoCyan, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text(text = "${profile.naniteCores} CORES", color = NanoCyan, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 }
             }
 
@@ -99,7 +101,7 @@ fun MainMenuScreen(
                 Text(
                     text = "NANO MARSHAL",
                     color = NanoCyan,
-                    fontSize = 32.sp,
+                    fontSize = 28.sp,
                     fontWeight = FontWeight.ExtraBold,
                     letterSpacing = 2.sp
                 )
@@ -135,7 +137,7 @@ fun MainMenuScreen(
                 )
 
                 MenuButton(
-                    text = "VOXEL ARCHITECTURE & LORE",
+                    text = "ARCHITECTURE & LORE",
                     icon = Icons.Default.MenuBook,
                     testTag = "lore_button",
                     accentColor = PlasmaPink,

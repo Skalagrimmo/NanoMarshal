@@ -7,7 +7,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlin.math.*
 import kotlin.random.Random
-import android.util.Log
 
 data class Bullet(
     val id: String,
@@ -51,7 +50,7 @@ data class GameState(
     val isGameOver: Boolean = false,
     val isVictory: Boolean = false,
     val isPaused: Boolean = false,
-    val isTacticalGridOverlayEnabled: Boolean = true,
+    val isTacticalGridOverlayEnabled: Boolean = false,
     val isFogOfWarEnabled: Boolean = true,
     val explorationPercentage: Float = 0f,
     val activeRadarPings: List<RadarPingPulse> = emptyList(),
@@ -100,16 +99,31 @@ class GameEngine(
 
     private var lastShotTimeMs: Long = 0
     private var lastGadgetTimeMs: Long = 0
-    private var lastFrameTimeMs: Long = System.currentTimeMillis()
+    private var nextVoronoiUpdateMs: Long = 0L
+    private val transientDynamicLights = mutableListOf<DynamicLight>()
 
     init {
         initMission()
-        audioManager.startEngine()
     }
 
+    // Retry reuses the world and engine instead of retaining state from the previous run.
     fun initMission() {
-        worldManager.initializeWorld(mission.id, worldSeed = mission.id.hashCode().toLong())
+        lastShotTimeMs = 0L
+        lastGadgetTimeMs = 0L
+        nextVoronoiUpdateMs = 0L
         projectileManager.clear()
+        weaponSystem.clearProjectiles()
+        transientDynamicLights.clear()
+        fogOfWar.resetForMission()
+        enemyAI.resetForMission()
+        hazardSystem.clear()
+        voronoiDiagram.sites.clear()
+        voronoiDiagram.edges.clear()
+        voronoiDiagram.cells.clear()
+        openGlVboRenderer.beginFrame()
+        audioManager.resetForMission()
+        SoundFX.stopAll()
+        worldManager.initializeWorld(mission.id, worldSeed = mission.id.hashCode().toLong())
 
         val p = PlayerState(
             x = terrain.spawnPointX,
@@ -209,19 +223,54 @@ class GameEngine(
         spatialGrid.rebuild(enemyList)
     }
 
-    // 60 FPS Engine Tick Loop
-    fun update(dtMs: Long) {
-        val frameStart = System.nanoTime()
-        val currState = _gameState.value
-        if (currState.isGameOver || currState.isPaused) return
+    /** Drop the defeated run's snapshots before allocating rebuilt world data. */
+    fun prepareRetry() {
+        val previous = _gameState.value
+        audioManager.stopEngine()
+        SoundFX.stopAll()
+        projectileManager.clear()
+        weaponSystem.clearProjectiles()
+        transientDynamicLights.clear()
+        hazardSystem.clear()
+        voronoiDiagram.sites.clear()
+        voronoiDiagram.edges.clear()
+        voronoiDiagram.cells.clear()
+        _gameState.value = GameState(
+            currentMission = mission,
+            player = previous.player.copy(vx = 0f, vy = 0f, isFiring = false),
+            isGameOver = true
+        )
+    }
 
-        // Log entity counts for profiling
-        val bulletCount = currState.bullets.size
-        val enemyCount = currState.enemies.size
-        val particleCount = currState.particles.size
-        if (bulletCount > 100 || enemyCount > 50 || particleCount > 200) {
-            Log.d("PERF", "Entity counts: bullets=$bulletCount enemies=$enemyCount particles=$particleCount")
+    fun close() {
+        audioManager.stopEngine()
+        SoundFX.stopAll()
+        projectileManager.clear()
+        weaponSystem.clearProjectiles()
+        transientDynamicLights.clear()
+        hazardSystem.clear()
+        voronoiDiagram.sites.clear()
+        voronoiDiagram.edges.clear()
+        voronoiDiagram.cells.clear()
+        openGlVboRenderer.beginFrame()
+    }
+
+    val transientLightCount: Int get() = transientDynamicLights.size
+
+    // Display-clock driven engine tick.
+    fun update(dtMs: Long) {
+        val before = _gameState.value
+        if (before.isGameOver || before.isPaused) return
+
+        // A held aim stick continues firing at the weapon's existing cooldown,
+        // even if Android delivers no new motion events while the finger is still.
+        val held = before.player
+        if (held.isFiring && held.isAlive && !held.isReloading && held.currentAmmo > 0 &&
+            System.currentTimeMillis() - lastShotTimeMs >= held.activeWeapon.fireRateMs
+        ) {
+            handlePlayerAimInput(held.rawInputAngle, true)
         }
+        val currState = _gameState.value
 
         // Update spatial grid for enemy proximity queries
         spatialGrid.rebuild(currState.enemies)
@@ -280,6 +329,8 @@ class GameEngine(
         // 4. Update Adaptive Enemy AI
         updateEnemyAI(enemies, player, bullets, particles, now, deltaSec)
 
+        // Keep burst effects bounded on low-memory phones; these lists are cosmetic.
+        trimOldestVisuals(particles, MAX_VISUAL_PARTICLES)
         // 5. Update Particles
         updateParticles(particles, deltaSec)
 
@@ -331,18 +382,19 @@ class GameEngine(
         // 8. Update Adaptive Audio Manager intensity based on Enemy FSM AI states
         audioManager.update(enemies, player, deltaSec)
 
-        // 9. Update Voronoi Tactical Sites via Gaussian Elimination bisector solver
-        val hazardPositions = particles.filter { it.type == com.example.data.model.ParticleType.EXPLOSION_FLAME }
-            .map { Pair(it.x, it.y) }
-        voronoiDiagram.updateTacticalSites(player, enemies, hazardPositions)
-
-        val frameDurationNs = System.nanoTime() - frameStart
-        val frameDurationMs = frameDurationNs / 1_000_000
-        if (frameDurationMs > 16f) {
-            Log.d("PERF", "Frame took ${frameDurationMs}ms (target: 16ms / 60FPS)")
-            if (frameDurationMs > 32f) {
-                Log.w("PERF", "Slow frame: ${frameDurationMs}ms - potential gameplay impact")
-            }
+        // Voronoi is a display-only overlay. Do not solve it while hidden.
+        // Limit the cubic solver to 10 Hz and one seed per hazard tile (max six).
+        if (currState.isTacticalGridOverlayEnabled &&
+            (currState.voronoiDiagram == null || currState.missionTimeMs >= nextVoronoiUpdateMs)
+        ) {
+            val hazardPositions = particles.asSequence()
+                .filter { it.type == ParticleType.EXPLOSION_FLAME }
+                .distinctBy { Pair((it.x / terrain.tileSize).toInt(), (it.y / terrain.tileSize).toInt()) }
+                .take(6)
+                .map { Pair(it.x, it.y) }
+                .toList()
+            voronoiDiagram.updateTacticalSites(player, enemies, hazardPositions)
+            nextVoronoiUpdateMs = currState.missionTimeMs + 100L
         }
 
         val combinedShake = max(
@@ -377,7 +429,7 @@ class GameEngine(
             lod1Count = svdagEngine.lod1Count,
             lod2Count = svdagEngine.lod2Count,
             audioState = audioManager.audioState.value,
-            voronoiDiagram = voronoiDiagram,
+            voronoiDiagram = if (currState.isTacticalGridOverlayEnabled) voronoiDiagram else null,
             activeHazards = hazardResult.activeHazards,
             activeGasClouds = hazardResult.activeGasClouds,
             activeElectricArcs = hazardResult.activeElectricArcs,
@@ -388,6 +440,7 @@ class GameEngine(
     }
 
     fun handlePlayerMoveInput(dx: Float, dy: Float) {
+        if (_gameState.value.isGameOver) return
         val curr = _gameState.value.player
         if (curr.isVaulting) return // Autonomous movement during vaulting
 
@@ -591,6 +644,7 @@ class GameEngine(
     }
 
     fun handlePlayerAimInput(angle: Float, isFiring: Boolean) {
+        if (_gameState.value.isGameOver) return
         val curr = _gameState.value.player
         val processedPlayer = processAutoAimForAngle(curr, angle)
         _gameState.value = _gameState.value.copy(
@@ -613,7 +667,7 @@ class GameEngine(
         val p = state.player
         val weapon = p.activeWeapon
 
-        if (p.isReloading || p.currentAmmo <= 0 || now - lastShotTimeMs < weapon.fireRateMs) return
+        if (state.isGameOver || !p.isAlive || p.isReloading || p.currentAmmo <= 0 || now - lastShotTimeMs < weapon.fireRateMs) return
 
         lastShotTimeMs = now
         val newAmmo = p.currentAmmo - 1
@@ -673,20 +727,9 @@ class GameEngine(
             pierceCover = weapon.pierceCover
         )
 
-        // Also trigger 3D projectile in WeaponSystem
-        val targetX = p.x + cos(recoil.deflectedAngleRad) * 800f
-        val targetY = p.y + sin(recoil.deflectedAngleRad) * 800f
-        weaponSystem.fireWeapon(
-            weapon = weapon,
-            originX = p.x,
-            originY = p.y,
-            originZ = 1.5f,
-            targetX = targetX,
-            targetY = targetY,
-            targetZ = 1.5f,
-            isPlayerOwned = true,
-            stance = p.stance
-        )
+        // ProjectileManager owns live bullets. The previously created secondary WeaponSystem
+        // projectiles were never simulated or rendered, so they accumulated indefinitely.
+        // Recoil and the existing voxel destruction / bullet path above stay unchanged.
 
         // Stealth Noise emission
         val noiseRadius = if (weapon.isSilenced) 60f else 380f
@@ -894,8 +937,10 @@ class GameEngine(
     }
 
     fun toggleTacticalOverlay() {
-        _gameState.value = _gameState.value.copy(
-            isTacticalGridOverlayEnabled = !_gameState.value.isTacticalGridOverlayEnabled
+        val current = _gameState.value
+        _gameState.value = current.copy(
+            isTacticalGridOverlayEnabled = !current.isTacticalGridOverlayEnabled,
+            voronoiDiagram = null
         )
     }
 
@@ -1570,8 +1615,6 @@ class GameEngine(
         }
     }
 
-    private val transientDynamicLights = mutableListOf<DynamicLight>()
-
     fun spawnMuzzleFlashLight(x: Float, y: Float, color: Color = Color(0xFF00F0FF)) {
         transientDynamicLights.add(
             DynamicLight(
@@ -1721,6 +1764,7 @@ class GameEngine(
             }
         }
 
+        trimOldestVisuals(transientDynamicLights, MAX_TRANSIENT_LIGHTS)
         val iterator = transientDynamicLights.iterator()
         while (iterator.hasNext()) {
             val light = iterator.next()
@@ -1737,4 +1781,14 @@ class GameEngine(
 
         return activeLights
     }
+}
+
+/** Bounds cosmetic queues without touching bullets, hazards, AI, or damage. */
+internal const val MAX_VISUAL_PARTICLES = 384
+internal const val MAX_TRANSIENT_LIGHTS = 64
+
+internal fun <T> trimOldestVisuals(items: MutableList<T>, limit: Int) {
+    require(limit >= 0)
+    val excess = items.size - limit
+    if (excess > 0) items.subList(0, excess).clear()
 }
